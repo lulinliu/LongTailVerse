@@ -63,6 +63,17 @@ It should be updated continuously during:
 - Verified the initial metadata/dataset/collate tests pass locally:
   - `pytest tests/training/test_dualmemory_metadata.py tests/training/test_dualmemory_dataset.py tests/training/test_dualmemory_collate.py -v`
   - result: `3 passed`
+- Added the first shape-safe primitives for:
+  - target pose/extrinsic embedding
+  - geometry memory token packing
+  - appearance memory token packing
+- Current minimal geometry memory implementation is intentionally simple:
+  - concatenates source RGB and source depth into token features
+  - uses source frames as the initial sparse render placeholder
+  - uses positive depth as the initial validity mask
+- Verified the primitive tests pass locally:
+  - `pytest tests/training/test_pose_conditioning.py tests/training/test_geometry_memory.py tests/training/test_appearance_memory.py -v`
+  - result: `3 passed`
 
 ## Debug Log
 
