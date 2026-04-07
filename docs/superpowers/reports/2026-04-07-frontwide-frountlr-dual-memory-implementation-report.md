@@ -74,6 +74,29 @@ It should be updated continuously during:
 - Verified the primitive tests pass locally:
   - `pytest tests/training/test_pose_conditioning.py tests/training/test_geometry_memory.py tests/training/test_appearance_memory.py -v`
   - result: `3 passed`
+- Added the first jointly trainable depth wrapper for the new path.
+- Current depth wrapper status:
+  - accepts an injected predictor module
+  - returns source-depth predictions in `[B, T, 1, H, W]`
+  - exposes trainable parameters normally through `nn.Module`
+  - supports source-depth supervision through a dedicated helper
+- Added the first minimal dual-memory model/forward/trainer chain.
+- Current minimal target chain status:
+  - dual-memory wrapper can pass geometry memory, appearance memory, and pose embedding into a target backbone
+  - forward returns:
+    - `loss`
+    - `loss_diff`
+    - `loss_depth_src`
+    - `loss_geo_tgt`
+  - trainer can:
+    - save checkpoints
+    - run one smoke optimization step
+    - write `train_log.jsonl`
+- Verified these tests pass locally:
+  - `pytest tests/training/test_depth_branch_dualmemory.py -v`
+  - result: `3 passed`
+  - `pytest tests/training/test_dualmemory_model.py tests/training/test_forward_dualmemory.py tests/training/test_train_frontwide_dualmemory.py -v`
+  - result: `5 passed`
 
 ## Debug Log
 
