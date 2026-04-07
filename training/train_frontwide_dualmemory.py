@@ -14,7 +14,7 @@ from torch.utils.data import DataLoader, DistributedSampler
 
 from training.collate_frontwide_dualmemory import frontwide_dualmemory_collate
 from training.config_frontwide_dualmemory import FrontwideDualMemoryDataConfig
-from training.depth_branch_dualmemory import JointTrainableDepthBranch
+from training.depth_branch_dualmemory import JointTrainableDepthBranch, build_trainable_depthcrafter_predictor
 from training.dataset_frontwide_dualmemory import FrontwideDualMemoryDataset
 from training.distributed import DistributedState, get_distributed_state_from_env
 from training.dualmemory_model import DualMemoryTargetModel
@@ -142,6 +142,16 @@ def build_frontwide_dualmemory_parser() -> argparse.ArgumentParser:
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
+    parser.add_argument(
+        "--depth-unet-path",
+        type=Path,
+        default=Path("/scratch/project/prj-02-phai-lab/lulin/longtail/TrajectoryCrafter/checkpoints/DepthCrafter"),
+    )
+    parser.add_argument(
+        "--depth-pretrain-path",
+        type=Path,
+        default=Path("/scratch/project/prj-02-phai-lab/lulin/longtail/TrajectoryCrafter/checkpoints/stable-video-diffusion-img2vid"),
+    )
     parser.add_argument("--synthetic-smoke", action="store_true", default=False)
     parser.add_argument("--seed", type=int, default=0)
     return parser
@@ -234,8 +244,13 @@ def main() -> None:
     if not dist_state.enabled or dist_state.is_main_process:
         args.output_dir.mkdir(parents=True, exist_ok=True)
 
+    depth_predictor = build_trainable_depthcrafter_predictor(
+        unet_path=str(args.depth_unet_path),
+        pre_train_path=str(args.depth_pretrain_path),
+        torch_dtype=torch.float32,
+    )
     train_model = FrontwideDualMemoryTrainModule(
-        depth_branch=JointTrainableDepthBranch(depth_predictor=_BootstrapDepthPredictor()),
+        depth_branch=JointTrainableDepthBranch(depth_predictor=depth_predictor),
         target_model=DualMemoryTargetModel(backbone=_BootstrapTargetBackbone()),
     ).to(device)
     if dist_state.enabled:

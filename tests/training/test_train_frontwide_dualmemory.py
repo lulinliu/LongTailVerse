@@ -158,6 +158,10 @@ def test_frontwide_dualmemory_parser_accepts_dataset_backed_args():
             "160",
             "--fixed-target",
             "front_left",
+            "--depth-unet-path",
+            "/tmp/depth-unet",
+            "--depth-pretrain-path",
+            "/tmp/svd",
         ]
     )
 
@@ -168,9 +172,21 @@ def test_frontwide_dualmemory_parser_accepts_dataset_backed_args():
     assert args.height == 96
     assert args.width == 160
     assert args.fixed_target == "front_left"
+    assert str(args.depth_unet_path) == "/tmp/depth-unet"
+    assert str(args.depth_pretrain_path) == "/tmp/svd"
 
 
 def test_frontwide_dualmemory_main_runs_one_dataset_backed_step(tmp_path: Path, monkeypatch):
+    calls = {}
+
+    def fake_build_trainable_depthcrafter_predictor(**kwargs):
+        calls.update(kwargs)
+        return DummyDepthBranch()
+
+    monkeypatch.setattr(
+        "training.train_frontwide_dualmemory.build_trainable_depthcrafter_predictor",
+        fake_build_trainable_depthcrafter_predictor,
+    )
     monkeypatch.setattr(
         sys,
         "argv",
@@ -192,6 +208,10 @@ def test_frontwide_dualmemory_main_runs_one_dataset_backed_step(tmp_path: Path, 
             "160",
             "--fixed-target",
             "front_left",
+            "--depth-unet-path",
+            "/tmp/depth-unet",
+            "--depth-pretrain-path",
+            "/tmp/svd",
             "--num-steps",
             "1",
         ],
@@ -204,6 +224,8 @@ def test_frontwide_dualmemory_main_runs_one_dataset_backed_step(tmp_path: Path, 
     record = json.loads(log_path.read_text(encoding="utf-8").strip())
     assert set(record) >= {"step", "loss", "loss_diff", "loss_depth_src", "loss_geo_tgt"}
     assert record["loss_diff"] > 0.0
+    assert calls["unet_path"] == "/tmp/depth-unet"
+    assert calls["pre_train_path"] == "/tmp/svd"
 
 
 def test_build_dataset_dataloader_uses_distributed_sampler_when_enabled():

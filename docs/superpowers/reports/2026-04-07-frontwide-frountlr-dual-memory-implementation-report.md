@@ -204,6 +204,28 @@ It should be updated continuously during:
 - Verified the post-fix distributed smoke jobs:
   - `70413`: 1-node, 2-GPU, `COMPLETED`
   - `70423`: 2-node, 2-GPU, `COMPLETED`
+- Replaced the bootstrap depth-branch construction in the trainer with a real `DepthCrafter`-backed builder:
+  - new `TrainableDepthCrafterPredictor`
+  - new `build_trainable_depthcrafter_predictor(...)`
+  - trainer now accepts:
+    - `--depth-unet-path`
+    - `--depth-pretrain-path`
+- The new trainable predictor currently reuses real `DepthCrafter` components:
+  - SVD image encoder
+  - SVD VAE
+  - DepthCrafter UNet
+  - scheduler/add-time-ids plumbing
+  - plus a trainable depth head over UNet output latents
+- Added passing tests for:
+  - DepthCrafter-compatible checkpoint loading
+  - real predictor output shape
+  - trainer parser / main path wiring to the real builder
+- Verified focused tests after the real builder integration:
+  - `pytest tests/training/test_depth_branch_dualmemory.py tests/training/test_train_frontwide_dualmemory.py -q`
+  - result: `15 passed`
+- Submitted a fresh short-partition real-builder smoke:
+  - `70478`: 1-node, 2-GPU
+  - state at the last check: `PENDING`
 
 ## Debug Log
 
