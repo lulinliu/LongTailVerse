@@ -33,19 +33,45 @@ class TrajCrafter:
             cpu_offload=opts.cpu_offload,
             device=opts.device,
         )
-        self.caption_processor = AutoProcessor.from_pretrained(opts.blip_path)
-        self.captioner = Blip2ForConditionalGeneration.from_pretrained(
-            opts.blip_path, torch_dtype=torch.float16
-        ).to(opts.device)
+        self.caption_processor = None
+        self.captioner = None
+        if opts.prompt is None:
+            self.caption_processor = AutoProcessor.from_pretrained(opts.blip_path)
+            caption_dtype = torch.float16 if str(opts.device).startswith("cuda") else torch.float32
+            self.captioner = Blip2ForConditionalGeneration.from_pretrained(
+                opts.blip_path, torch_dtype=caption_dtype
+            ).to(opts.device)
         self.setup_diffusion(opts)
         if gradio:
             self.opts = opts
+
+    def cleanup_preprocess_models(self):
+        if getattr(self, "depth_estimater", None) is not None:
+            del self.depth_estimater
+            self.depth_estimater = None
+        if getattr(self, "caption_processor", None) is not None:
+            del self.caption_processor
+            self.caption_processor = None
+        if getattr(self, "captioner", None) is not None:
+            del self.captioner
+            self.captioner = None
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    def build_viz_pair(self, tensor_left, tensor_right, pad_width=30):
+        height = tensor_left.shape[2]
+        interval = torch.ones(
+            tensor_left.shape[0], tensor_left.shape[1], height, pad_width, device=tensor_left.device
+        )
+        result = torch.cat((tensor_left, interval, tensor_right), dim=3)
+        result_reverse = torch.flip(result, dims=[1])
+        return torch.cat((result, result_reverse[:, 1:, :, :]), dim=1)
 
     def infer_gradual(self, opts):
         frames = read_video_frames(
             opts.video_path, opts.video_length, opts.stride, opts.max_res
         )
-        prompt = self.get_caption(opts, frames[opts.video_length // 2])
+        prompt = self.get_prompt(opts, frames[opts.video_length // 2])
         # depths= self.depth_estimater.infer(frames, opts.near, opts.far).to(opts.device)
         depths = self.depth_estimater.infer(
             frames,
@@ -109,11 +135,7 @@ class TrajCrafter:
         cond_masks = (1.0 - cond_masks.permute(1, 0, 2, 3).unsqueeze(0)) * 255.0
         generator = torch.Generator(device=opts.device).manual_seed(opts.seed)
 
-        del self.depth_estimater
-        del self.caption_processor
-        del self.captioner
-        gc.collect()
-        torch.cuda.empty_cache()
+        self.cleanup_preprocess_models()
         with torch.no_grad():
             sample = self.pipeline(
                 prompt,
@@ -138,10 +160,7 @@ class TrajCrafter:
         if viz:
             tensor_left = frames[0].to(opts.device)
             tensor_right = sample[0].to(opts.device)
-            interval = torch.ones(3, 49, 384, 30).to(opts.device)
-            result = torch.cat((tensor_left, interval, tensor_right), dim=3)
-            result_reverse = torch.flip(result, dims=[1])
-            final_result = torch.cat((result, result_reverse[:, 1:, :, :]), dim=1)
+            final_result = self.build_viz_pair(tensor_left, tensor_right)
             save_video(
                 final_result.permute(1, 2, 3, 0),
                 os.path.join(opts.save_dir, 'viz.mp4'),
@@ -153,7 +172,7 @@ class TrajCrafter:
         frames = read_video_frames(
             opts.video_path, opts.video_length, opts.stride, opts.max_res
         )
-        prompt = self.get_caption(opts, frames[opts.video_length // 2])
+        prompt = self.get_prompt(opts, frames[opts.video_length // 2])
         # depths= self.depth_estimater.infer(frames, opts.near, opts.far).to(opts.device)
         depths = self.depth_estimater.infer(
             frames,
@@ -231,11 +250,7 @@ class TrajCrafter:
         cond_masks = (1.0 - cond_masks.permute(1, 0, 2, 3).unsqueeze(0)) * 255.0
         generator = torch.Generator(device=opts.device).manual_seed(opts.seed)
 
-        del self.depth_estimater
-        del self.caption_processor
-        del self.captioner
-        gc.collect()
-        torch.cuda.empty_cache()
+        self.cleanup_preprocess_models()
         with torch.no_grad():
             sample = self.pipeline(
                 prompt,
@@ -262,12 +277,7 @@ class TrajCrafter:
                 opts.device
             )
             tensor_right = sample[0][:, opts.cut :, ...].to(opts.device)
-            interval = torch.ones(3, opts.video_length - opts.cut, 384, 30).to(
-                opts.device
-            )
-            result = torch.cat((tensor_left, interval, tensor_right), dim=3)
-            result_reverse = torch.flip(result, dims=[1])
-            final_result = torch.cat((result, result_reverse[:, 1:, :, :]), dim=1)
+            final_result = self.build_viz_pair(tensor_left, tensor_right)
             save_video(
                 final_result.permute(1, 2, 3, 0),
                 os.path.join(opts.save_dir, 'viz.mp4'),
@@ -278,7 +288,7 @@ class TrajCrafter:
         frames = read_video_frames(
             opts.video_path, opts.video_length, opts.stride, opts.max_res
         )
-        prompt = self.get_caption(opts, frames[opts.video_length // 2])
+        prompt = self.get_prompt(opts, frames[opts.video_length // 2])
         # depths= self.depth_estimater.infer(frames, opts.near, opts.far).to(opts.device)
         depths = self.depth_estimater.infer(
             frames,
@@ -342,11 +352,7 @@ class TrajCrafter:
         cond_masks = (1.0 - cond_masks.permute(1, 0, 2, 3).unsqueeze(0)) * 255.0
         generator = torch.Generator(device=opts.device).manual_seed(opts.seed)
 
-        del self.depth_estimater
-        del self.caption_processor
-        del self.captioner
-        gc.collect()
-        torch.cuda.empty_cache()
+        self.cleanup_preprocess_models()
         with torch.no_grad():
             sample = self.pipeline(
                 prompt,
@@ -370,14 +376,16 @@ class TrajCrafter:
         viz = True
         if viz:
             tensor_left = frames[0].to(opts.device)
-            tensor_left_full = torch.cat(
-                [tensor_left, tensor_left[:, -1:, :, :].repeat(1, 48, 1, 1)], dim=1
-            )
             tensor_right = sample[0].to(opts.device)
+            tensor_left_full = torch.cat(
+                [tensor_left, tensor_left[:, -1:, :, :].repeat(1, max(tensor_right.shape[1] - 1, 0), 1, 1)], dim=1
+            )
             tensor_right_full = torch.cat(
                 [tensor_left, tensor_right[:, 1:, :, :]], dim=1
             )
-            interval = torch.ones(3, 49 * 2 - 1, 384, 30).to(opts.device)
+            interval = torch.ones(
+                3, tensor_left_full.shape[1], tensor_left_full.shape[2], 30
+            ).to(opts.device)
             result = torch.cat((tensor_left_full, interval, tensor_right_full), dim=3)
             result_reverse = torch.flip(result, dims=[1])
             final_result = torch.cat((result, result_reverse[:, 1:, :, :]), dim=1)
@@ -391,7 +399,7 @@ class TrajCrafter:
         frames = read_video_frames(
             opts.video_path, opts.video_length, opts.stride, opts.max_res
         )
-        prompt = self.get_caption(opts, frames[opts.video_length // 2])
+        prompt = self.get_prompt(opts, frames[opts.video_length // 2])
         # depths= self.depth_estimater.infer(frames, opts.near, opts.far).to(opts.device)
         depths = self.depth_estimater.infer(
             frames,
@@ -456,11 +464,7 @@ class TrajCrafter:
         cond_masks = (1.0 - cond_masks.permute(1, 0, 2, 3).unsqueeze(0)) * 255.0
         generator = torch.Generator(device=opts.device).manual_seed(opts.seed)
 
-        del self.depth_estimater
-        del self.caption_processor
-        del self.captioner
-        gc.collect()
-        torch.cuda.empty_cache()
+        self.cleanup_preprocess_models()
         with torch.no_grad():
             sample = self.pipeline(
                 prompt,
@@ -485,10 +489,7 @@ class TrajCrafter:
         if viz:
             tensor_left = frames[0].to(opts.device)
             tensor_right = sample[0].to(opts.device)
-            interval = torch.ones(3, 49, 384, 30).to(opts.device)
-            result = torch.cat((tensor_left, interval, tensor_right), dim=3)
-            result_reverse = torch.flip(result, dims=[1])
-            final_result = torch.cat((result, result_reverse[:, 1:, :, :]), dim=1)
+            final_result = self.build_viz_pair(tensor_left, tensor_right)
             save_video(
                 final_result.permute(1, 2, 3, 0),
                 os.path.join(opts.save_dir, 'viz.mp4'),
@@ -496,6 +497,8 @@ class TrajCrafter:
             )
 
     def get_caption(self, opts, image):
+        if self.caption_processor is None or self.captioner is None:
+            raise RuntimeError("caption models are not loaded; pass --prompt or initialize captioning models")
         image_array = (image * 255).astype(np.uint8)
         pil_image = Image.fromarray(image_array)
         inputs = self.caption_processor(images=pil_image, return_tensors="pt").to(
@@ -506,6 +509,11 @@ class TrajCrafter:
             generated_ids, skip_special_tokens=True
         )[0].strip()
         return generated_text + opts.refine_prompt
+
+    def get_prompt(self, opts, image):
+        if opts.prompt is not None:
+            return opts.prompt + opts.refine_prompt
+        return self.get_caption(opts, image)
 
     def get_poses(self, opts, depths, num_frames):
         radius = (
@@ -639,7 +647,7 @@ class TrajCrafter:
         frames = read_video_frames(
             input_video, self.opts.video_length, stride, self.opts.max_res
         )
-        prompt = self.get_caption(self.opts, frames[self.opts.video_length // 2])
+        prompt = self.get_prompt(self.opts, frames[self.opts.video_length // 2])
         # depths= self.depth_estimater.infer(frames, opts.near, opts.far).to(opts.device)
         depths = self.depth_estimater.infer(
             frames,

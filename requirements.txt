@@ -10,6 +10,8 @@ xformers
 decord
 datasets
 numpy
+pandas
+pyarrow
 scikit-image
 opencv-python
 omegaconf
@@ -27,3 +29,5 @@ diffusers>=0.30.1
 transformers==4.47
 av==12.0.0
 gradio
+DracoPy
+pytest

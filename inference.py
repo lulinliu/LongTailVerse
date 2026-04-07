@@ -1,15 +1,27 @@
-from demo import TrajCrafter
+import argparse
 import os
 from datetime import datetime
-import argparse
+from pathlib import Path
+
 import torch
+
+
+def str2bool(value):
+    if isinstance(value, bool):
+        return value
+    lowered = value.lower()
+    if lowered in {"1", "true", "t", "yes", "y"}:
+        return True
+    if lowered in {"0", "false", "f", "no", "n"}:
+        return False
+    raise argparse.ArgumentTypeError(f"invalid boolean value: {value}")
 
 
 def get_parser():
     parser = argparse.ArgumentParser()
 
     ## general
-    parser.add_argument('--video_path', type=str, help='Input path')
+    parser.add_argument('--video_path', type=str, required=True, help='Input path')
     parser.add_argument(
         '--out_dir', type=str, default='./experiments/', help='Output dir'
     )
@@ -41,9 +53,19 @@ def get_parser():
         default=1.0,
         help='Scale factor for the spherical radius',
     )
-    parser.add_argument('--camera', type=str, default='traj', help='traj or target')
     parser.add_argument(
-        '--mode', type=str, default='gradual', help='gradual, bullet or direct'
+        '--camera',
+        type=str,
+        choices=['traj', 'target'],
+        default='traj',
+        help='traj or target',
+    )
+    parser.add_argument(
+        '--mode',
+        type=str,
+        choices=['gradual', 'direct', 'bullet', 'zoom'],
+        default='gradual',
+        help='gradual, bullet, direct, or zoom',
     )
     parser.add_argument(
         '--mask', action='store_true', default=False, help='Clean the pcd if true'
@@ -70,15 +92,16 @@ def get_parser():
     ## diffusion
     parser.add_argument(
         '--low_gpu_memory_mode',
-        type=bool,
+        type=str2bool,
+        nargs='?',
+        const=True,
         default=False,
         help='Enable low GPU memory mode',
     )
-    # parser.add_argument('--model_name', type=str, default='checkpoints/CogVideoX-Fun-V1.1-5b-InP', help='Path to the model')
     parser.add_argument(
         '--model_name',
         type=str,
-        default='alibaba-pai/CogVideoX-Fun-V1.1-5b-InP',
+        default='checkpoints/CogVideoX-Fun-V1.1-5b-InP',
         help='Path to the model',
     )
     parser.add_argument(
@@ -88,11 +111,10 @@ def get_parser():
         default='DDIM_Origin',
         help='Choose the sampler',
     )
-    # parser.add_argument('--transformer_path', type=str, default='checkpoints/TrajectoryCrafter/crosstransformer', help='Path to the pretrained transformer model')
     parser.add_argument(
         '--transformer_path',
         type=str,
-        default="TrajectoryCrafter/TrajectoryCrafter",
+        default="checkpoints/TrajectoryCrafter",
         help='Path to the pretrained transformer model',
     )
     parser.add_argument(
@@ -127,28 +149,29 @@ def get_parser():
         '--refine_prompt',
         type=str,
         default=". The video is of high quality, and the view is very clear. High quality, masterpiece, best quality, highres, ultra-detailed, fantastic.",
-        help='Prompt for video generation',
+        help='Prompt refinement suffix for video generation',
     )
-    parser.add_argument('--blip_path', type=str, default="Salesforce/blip2-opt-2.7b")
+    parser.add_argument('--blip_path', type=str, default="checkpoints/blip2-opt-2.7b")
 
     ## depth
-    # parser.add_argument('--unet_path', type=str, default='checkpoints/DepthCrafter', help='Path to the UNet model')
     parser.add_argument(
         '--unet_path',
         type=str,
-        default="tencent/DepthCrafter",
+        default="checkpoints/DepthCrafter",
         help='Path to the UNet model',
     )
-
-    # parser.add_argument('--pre_train_path', type=str, default='checkpoints/stable-video-diffusion-img2vid-xt', help='Path to the pre-trained model')
     parser.add_argument(
         '--pre_train_path',
         type=str,
-        default="stabilityai/stable-video-diffusion-img2vid-xt",
+        default="checkpoints/stable-video-diffusion-img2vid",
         help='Path to the pre-trained model',
     )
     parser.add_argument(
-        '--cpu_offload', type=str, default='model', help='CPU offload strategy'
+        '--cpu_offload',
+        type=str,
+        choices=['model', 'sequential', 'none'],
+        default='model',
+        help='CPU offload strategy',
     )
     parser.add_argument(
         '--depth_inference_steps', type=int, default=5, help='Number of inference steps'
@@ -172,23 +195,63 @@ def get_parser():
     return parser
 
 
-if __name__ == "__main__":
-    parser = get_parser()  # infer config.py
-    opts = parser.parse_args()
-    opts.weight_dtype = torch.bfloat16
-    if opts.exp_name == None:
+def _resolve_repo_relative_path(path_str: str, repo_root: Path) -> str:
+    path = Path(path_str).expanduser()
+    if path.is_absolute():
+        return str(path)
+    return str((repo_root / path).resolve())
+
+
+def finalize_options(opts, repo_root: Path | None = None):
+    repo_root = Path(__file__).resolve().parent if repo_root is None else repo_root
+    video_path = Path(opts.video_path).expanduser()
+    if not video_path.exists():
+        raise FileNotFoundError(f"video_path does not exist: {video_path}")
+
+    if opts.camera == 'traj' and not opts.traj_txt:
+        raise ValueError("traj camera mode requires --traj_txt")
+    if opts.camera == 'target' and opts.target_pose is None:
+        raise ValueError("target camera mode requires --target_pose")
+
+    if opts.exp_name is None:
         prefix = datetime.now().strftime("%Y%m%d_%H%M")
-        opts.exp_name = (
-            f'{prefix}_{os.path.splitext(os.path.basename(opts.video_path))[0]}'
-        )
+        opts.exp_name = f'{prefix}_{video_path.stem}'
+
+    opts.video_path = str(video_path.resolve())
+    opts.out_dir = _resolve_repo_relative_path(opts.out_dir, repo_root)
+    opts.model_name = _resolve_repo_relative_path(opts.model_name, repo_root)
+    opts.transformer_path = _resolve_repo_relative_path(opts.transformer_path, repo_root)
+    opts.blip_path = _resolve_repo_relative_path(opts.blip_path, repo_root)
+    opts.unet_path = _resolve_repo_relative_path(opts.unet_path, repo_root)
+    opts.pre_train_path = _resolve_repo_relative_path(opts.pre_train_path, repo_root)
+    if opts.traj_txt:
+        opts.traj_txt = _resolve_repo_relative_path(opts.traj_txt, repo_root)
+
+    opts.cpu_offload = None if opts.cpu_offload == 'none' else opts.cpu_offload
+    opts.weight_dtype = torch.bfloat16
     opts.save_dir = os.path.join(opts.out_dir, opts.exp_name)
     os.makedirs(opts.save_dir, exist_ok=True)
+    return opts
+
+
+def run_inference(opts):
+    from demo import TrajCrafter
+
     pvd = TrajCrafter(opts)
-    if opts.mode == 'gradual':
-        pvd.infer_gradual(opts)
-    elif opts.mode == 'direct':
-        pvd.infer_direct(opts)
-    elif opts.mode == 'bullet':
-        pvd.infer_bullet(opts)
-    elif opts.mode == 'zoom':
-        pvd.infer_zoom(opts)
+    mode_to_method = {
+        'gradual': pvd.infer_gradual,
+        'direct': pvd.infer_direct,
+        'bullet': pvd.infer_bullet,
+        'zoom': pvd.infer_zoom,
+    }
+    mode_to_method[opts.mode](opts)
+
+
+def main():
+    parser = get_parser()
+    opts = finalize_options(parser.parse_args())
+    run_inference(opts)
+
+
+if __name__ == "__main__":
+    main()
