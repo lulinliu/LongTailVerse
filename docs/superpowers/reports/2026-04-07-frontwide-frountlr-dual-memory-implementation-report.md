@@ -174,19 +174,55 @@ It should be updated continuously during:
   - `70308`: 1-node, 2-GPU
   - `70309`: 2-node, 2-GPU
   - both were `PENDING (Priority)` at the last queue check
+- Refactored the trainer to use a single `FrontwideDualMemoryTrainModule` wrapped once by DDP.
+- Added DDP-focused tests for:
+  - loss dict return from the unified train module
+  - unwrapped checkpoint saves
+  - main-process-only log writes
+  - distributed sampler wiring
+  - distributed cleanup order
+- Diagnosed a real teardown bug in the earlier DDP path:
+  - `70416` completed only under debug env
+  - its log exposed:
+    `process group has NOT been destroyed before we destruct ProcessGroupNCCL`
+- Fixed distributed teardown ordering to:
+  - `torch.cuda.synchronize`
+  - `dist.barrier`
+  - `dist.destroy_process_group`
+  - delete model/optimizer
+  - `gc.collect`
+  - `torch.cuda.empty_cache`
+- Simplified the bootstrap pointwise video projections from 3D to per-frame 2D projections while preserving the same tensor interfaces.
+- Re-ran the full focused suite after the DDP cleanup refactor:
+  - `pytest tests/training/test_frontwide_view_builder.py tests/training/test_dualmemory_metadata.py tests/training/test_dualmemory_dataset.py tests/training/test_dualmemory_collate.py tests/training/test_pose_conditioning.py tests/training/test_geometry_memory.py tests/training/test_appearance_memory.py tests/training/test_depth_branch_dualmemory.py tests/training/test_dualmemory_model.py tests/training/test_forward_dualmemory.py tests/training/test_train_frontwide_dualmemory.py tests/training/test_frontwide_dualmemory_job_scripts.py -q`
+  - result: `26 passed`
+- Re-verified the local dataset-backed CLI path after the DDP cleanup refactor:
+  - command:
+    `python -m training.train_frontwide_dualmemory --output-dir experiments_smoke/frontwide_dualmemory_datasetcheck_cleanup2 --data-root /scratch/project/prj-02-phai-lab/lulin/longtail/data_10chunk/by_uuid --max-items 1 --memory-length 4 --target-clip-length 2 --height 96 --width 160 --fixed-target front_left --num-steps 2`
+  - result:
+    `{'log_path': '/scratch/project/prj-02-phai-lab/lulin/longtail/TrajectoryCrafter/experiments_smoke/frontwide_dualmemory_datasetcheck_cleanup2/train_log.jsonl', 'output_dir': '/scratch/project/prj-02-phai-lab/lulin/longtail/TrajectoryCrafter/experiments_smoke/frontwide_dualmemory_datasetcheck_cleanup2'}`
+- Verified the post-fix distributed smoke jobs:
+  - `70413`: 1-node, 2-GPU, `COMPLETED`
+  - `70423`: 2-node, 2-GPU, `COMPLETED`
 
 ## Debug Log
 
 ### Open Issues
 
-- The cluster smoke jobs `70308` and `70309` are still waiting for resources, so DDP/launch validation on real dataset-backed inputs is not complete yet.
-- The current trainer is dataset-backed and trainable, but it is still using bootstrap trainable modules rather than the intended full `DepthCrafter` + target diffusion backbone integration.
+- The current trainer is dataset-backed and DDP-clean on 2 nodes, but it is still using bootstrap trainable modules rather than the intended full `DepthCrafter` + target diffusion backbone integration.
+- A non-fatal DDP grad-stride warning still appears in the 2-node smoke logs for the bootstrap target projection weights. The warning no longer crashes the job, but it should disappear once the toy bootstrap path is replaced by the real backbone.
 
 ### Resolved Issues
 
 - Resolved the synthetic-only trainer bottleneck by adding a real dataset-backed `main()` path.
 - Resolved zero-valued `loss_diff` in the real trainer path by removing the identity placeholder target backbone.
 - Resolved geometry/appearance memory summarization shape mismatch in the bootstrap target backbone.
+- Resolved the 2-node DDP teardown failure:
+  - `70309` ran training steps and then failed with `SIGABRT` during distributed exit
+  - `70414` ran training steps and then failed with `SIGSEGV` during distributed exit
+  - `70416` exposed the `ProcessGroupNCCL` destroy-order warning under debug env
+  - final fix: destroy the process group before deleting DDP model/optimizer objects
+  - verification: `70423` completed successfully on 2 nodes / 2 GPUs
 
 ## Shape Verification Log
 
@@ -210,17 +246,31 @@ It should be updated continuously during:
 
 ### 2-Node 2-GPU
 
-- Submitted as job `70309`
-- Last observed state: `PENDING (Priority)`
+- `70309`
+  - training steps completed, then failed with `SIGABRT` during elastic exit/teardown
+- `70414`
+  - training steps completed, then failed with `SIGSEGV` during elastic exit/teardown
+- `70416`
+  - completed under debug env
+  - exposed the `ProcessGroupNCCL` destroy-order warning
+- `70423`
+  - completed successfully
+  - output root:
+    `/scratch/project/prj-02-phai-lab/lulin/longtail/TrajectoryCrafter/stage1_runs_frontwide_dualmemory_smoke_2node_2gpu/job_70423`
+  - current `train_log.jsonl`:
+    - `{"step": 1, "loss": 389.19329833984375, "loss_diff": 374.2458801269531, "loss_depth_src": 14.555231094360352, "loss_geo_tgt": 0.3921875059604645}`
+    - `{"step": 2, "loss": 378.7336730957031, "loss_diff": 365.98443603515625, "loss_depth_src": 12.339262962341309, "loss_geo_tgt": 0.40996095538139343}`
 
 ### 1-Node 2-GPU
 
-- Submitted as job `70308`
-- Last observed state: `PENDING (Priority)`
+- `70308`
+  - completed successfully on the earlier real dataset-backed path
+- `70413`
+  - completed successfully after the DDP refactor
 
 ### 8-GPU Formal
 
-- Pending.
+- ready for submission now that 2-node validation is clean.
 
 ## OOM / Resource Notes
 
@@ -228,4 +278,12 @@ It should be updated continuously during:
 
 ## Final Outcomes
 
-- Pending.
+- The dataset-backed dual-memory trainer now completes successfully on:
+  - local single-process smoke
+  - 1-node / 2-GPU distributed smoke
+  - 2-node / 2-GPU distributed smoke
+- The DDP solution is now a real trainer implementation rather than a minimal patch:
+  - single DDP-wrapped train module
+  - rank-aware logging/checkpointing
+  - explicit sampler coverage
+  - explicit distributed cleanup ordering validated by tests and cluster smoke
