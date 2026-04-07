@@ -50,6 +50,19 @@ It should be updated continuously during:
 - Verified the new builder test passes locally:
   - `pytest tests/training/test_frontwide_view_builder.py -v`
   - result: `1 passed`
+- Added the first dual-memory metadata/config/dataset/collate stack.
+- Chosen semantic target names for the new path:
+  - `front_left`
+  - `front_right`
+- These map onto the existing raw rig targets:
+  - `cross_left`
+  - `cross_right`
+- Added long-window / short-target-clip sampling with initial verified defaults:
+  - source memory window: `memory_length=64`, `memory_stride=2` in config
+  - target generation clip: `target_clip_length=16`, `target_stride=2` in config
+- Verified the initial metadata/dataset/collate tests pass locally:
+  - `pytest tests/training/test_dualmemory_metadata.py tests/training/test_dualmemory_dataset.py tests/training/test_dualmemory_collate.py -v`
+  - result: `3 passed`
 
 ## Debug Log
 
