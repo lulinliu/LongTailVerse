@@ -13,6 +13,8 @@ def test_frontwide_dualmemory_1node_smoke_script_exists_and_targets_new_trainer(
     assert "training.train_frontwide_dualmemory" in content
     assert "frontwide_dualmemory" in content
     assert "--nproc_per_node=2" in content
+    assert "--data-root" in content
+    assert "--synthetic-smoke" not in content
 
 
 def test_frontwide_dualmemory_2node_smoke_script_exists_and_uses_two_nodes():
@@ -23,6 +25,8 @@ def test_frontwide_dualmemory_2node_smoke_script_exists_and_uses_two_nodes():
     assert "#SBATCH --nodes=2" in content
     assert "#SBATCH --gres=gpu:1" in content
     assert "training.train_frontwide_dualmemory" in content
+    assert "--data-root" in content
+    assert "--synthetic-smoke" not in content
 
 
 def test_frontwide_dualmemory_8gpu_train_script_exists_and_uses_new_output_root():
@@ -33,3 +37,5 @@ def test_frontwide_dualmemory_8gpu_train_script_exists_and_uses_new_output_root(
     assert "#SBATCH --gres=gpu:8" in content
     assert "stage1_runs_frontwide_dualmemory_8gpu" in content
     assert "training.train_frontwide_dualmemory" in content
+    assert "--data-root" in content
+    assert "--synthetic-smoke" not in content

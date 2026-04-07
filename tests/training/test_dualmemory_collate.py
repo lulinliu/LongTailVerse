@@ -29,3 +29,6 @@ def test_dualmemory_collate_stacks_source_and_target_video_tensors():
     assert batch["target_frames"].shape == (2, 2, 3, 96, 160)
     assert batch["target_camera_id"].shape == (2,)
     assert batch["target_camera"] == ["front_left", "front_left"]
+    assert batch["source_depth_gt"].shape == (2, 4, 1, 96, 160)
+    assert batch["target_depth_gt"].shape == (2, 2, 1, 96, 160)
+    assert batch["target_pose_embedding"].shape == (2, 25)

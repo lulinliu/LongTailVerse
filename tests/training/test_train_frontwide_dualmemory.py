@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import torch
 from torch import nn
 
-from training.train_frontwide_dualmemory import save_frontwide_dualmemory_checkpoint, run_frontwide_dualmemory_smoke_step
+from training.train_frontwide_dualmemory import (
+    build_frontwide_dualmemory_parser,
+    main,
+    save_frontwide_dualmemory_checkpoint,
+    run_frontwide_dualmemory_smoke_step,
+)
 
 
 class DummyDepthBranch(nn.Module):
@@ -53,3 +59,72 @@ def test_run_frontwide_dualmemory_smoke_step_writes_train_log(tmp_path: Path):
 
     record = json.loads(log_path.read_text(encoding="utf-8").strip())
     assert set(record) >= {"step", "loss", "loss_diff", "loss_depth_src", "loss_geo_tgt"}
+
+
+def test_frontwide_dualmemory_parser_accepts_dataset_backed_args():
+    parser = build_frontwide_dualmemory_parser()
+
+    args = parser.parse_args(
+        [
+            "--output-dir",
+            "/tmp/out",
+            "--data-root",
+            "/scratch/project/prj-02-phai-lab/lulin/longtail/data_10chunk/by_uuid",
+            "--max-items",
+            "1",
+            "--memory-length",
+            "4",
+            "--target-clip-length",
+            "2",
+            "--height",
+            "96",
+            "--width",
+            "160",
+            "--fixed-target",
+            "front_left",
+        ]
+    )
+
+    assert str(args.data_root).endswith("/data_10chunk/by_uuid")
+    assert args.max_items == 1
+    assert args.memory_length == 4
+    assert args.target_clip_length == 2
+    assert args.height == 96
+    assert args.width == 160
+    assert args.fixed_target == "front_left"
+
+
+def test_frontwide_dualmemory_main_runs_one_dataset_backed_step(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "train_frontwide_dualmemory.py",
+            "--output-dir",
+            str(tmp_path),
+            "--data-root",
+            "/scratch/project/prj-02-phai-lab/lulin/longtail/data_10chunk/by_uuid",
+            "--max-items",
+            "1",
+            "--memory-length",
+            "4",
+            "--target-clip-length",
+            "2",
+            "--height",
+            "96",
+            "--width",
+            "160",
+            "--fixed-target",
+            "front_left",
+            "--num-steps",
+            "1",
+        ],
+    )
+
+    main()
+
+    log_path = tmp_path / "train_log.jsonl"
+    assert log_path.exists()
+    record = json.loads(log_path.read_text(encoding="utf-8").strip())
+    assert set(record) >= {"step", "loss", "loss_diff", "loss_depth_src", "loss_geo_tgt"}
+    assert record["loss_diff"] > 0.0

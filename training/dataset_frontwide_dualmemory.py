@@ -3,10 +3,20 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import torch
 from torch.utils.data import Dataset
 
 from training.config_frontwide_dualmemory import FrontwideDualMemoryDataConfig
-from training.geometry_rig import max_start_index_for_clip, read_video_clip
+from training.geometry_rig import (
+    _raw_camera_intrinsics,
+    _scaled_intrinsics,
+    _sensor_to_vehicle,
+    aligned_lidar_indices_for_source,
+    max_start_index_for_clip,
+    read_video_clip,
+    render_lidar_depth_clip,
+)
+from training.pose_conditioning import build_target_pose_embedding
 from training.rig_dualmemory_metadata import TARGET_IDS, build_frontwide_dualmemory_metadata
 from training.rig_parquet import discover_uuid_dirs, filter_uuid_dirs, load_uuid_allowlist
 
@@ -19,6 +29,31 @@ def _read_timestamps(path: Path) -> np.ndarray:
 
 def _aligned_target_indices(source_ts: np.ndarray, target_ts: np.ndarray, source_indices: list[int]) -> list[int]:
     return [int(np.argmin(np.abs(target_ts - source_ts[idx]))) for idx in source_indices]
+
+
+def _camera_intrinsics_matrix(*, uuid_dir: Path, camera_name: str, intrinsics_path: Path, output_size: tuple[int, int]) -> torch.Tensor:
+    scaled = _scaled_intrinsics(
+        _raw_camera_intrinsics(uuid_dir, camera_name, intrinsics_path=intrinsics_path),
+        output_size,
+    )
+    return torch.tensor(
+        [
+            [scaled["fx"], 0.0, scaled["cx"]],
+            [0.0, scaled["fy"], scaled["cy"]],
+            [0.0, 0.0, 1.0],
+        ],
+        dtype=torch.float32,
+    )
+
+
+def _relative_extrinsics(*, uuid_dir: Path, source_camera_name: str, source_extrinsics_path: Path, target_camera_name: str, target_extrinsics_path: Path) -> torch.Tensor:
+    source_to_vehicle = torch.from_numpy(
+        _sensor_to_vehicle(uuid_dir, source_camera_name, extrinsics_path=source_extrinsics_path)
+    ).float()
+    target_to_vehicle = torch.from_numpy(
+        _sensor_to_vehicle(uuid_dir, target_camera_name, extrinsics_path=target_extrinsics_path)
+    ).float()
+    return torch.linalg.inv(target_to_vehicle) @ source_to_vehicle
 
 
 class FrontwideDualMemoryDataset(Dataset):
@@ -80,6 +115,41 @@ class FrontwideDualMemoryDataset(Dataset):
             target_indices,
             self.config.output_size,
         )
+        source_lidar_indices = aligned_lidar_indices_for_source(metadata, source_indices)
+        target_lidar_indices = aligned_lidar_indices_for_source(metadata, target_source_indices)
+        source_depth_gt = render_lidar_depth_clip(
+            uuid_dir=metadata.uuid_dir,
+            camera_name=metadata.source.camera_name,
+            lidar_indices=source_lidar_indices,
+            output_size=self.config.output_size,
+            intrinsics_path=metadata.source.intrinsics_path,
+            extrinsics_path=metadata.source.extrinsics_path,
+        )
+        target_depth_gt = render_lidar_depth_clip(
+            uuid_dir=metadata.uuid_dir,
+            camera_name=metadata.targets[target_camera].camera_name,
+            lidar_indices=target_lidar_indices,
+            output_size=self.config.output_size,
+            intrinsics_path=metadata.targets[target_camera].intrinsics_path,
+            extrinsics_path=metadata.targets[target_camera].extrinsics_path,
+        )
+        relative_extrinsics = _relative_extrinsics(
+            uuid_dir=metadata.uuid_dir,
+            source_camera_name=metadata.source.camera_name,
+            source_extrinsics_path=metadata.source.extrinsics_path,
+            target_camera_name=metadata.targets[target_camera].camera_name,
+            target_extrinsics_path=metadata.targets[target_camera].extrinsics_path,
+        )
+        target_intrinsics = _camera_intrinsics_matrix(
+            uuid_dir=metadata.uuid_dir,
+            camera_name=metadata.targets[target_camera].camera_name,
+            intrinsics_path=metadata.targets[target_camera].intrinsics_path,
+            output_size=self.config.output_size,
+        )
+        target_pose_embedding = build_target_pose_embedding(
+            relative_extrinsics.unsqueeze(0),
+            target_intrinsics.unsqueeze(0),
+        ).squeeze(0)
 
         return {
             "uuid": metadata.uuid,
@@ -90,4 +160,7 @@ class FrontwideDualMemoryDataset(Dataset):
             "target_indices": target_indices,
             "source_frames": source_frames,
             "target_frames": target_frames,
+            "source_depth_gt": source_depth_gt,
+            "target_depth_gt": target_depth_gt,
+            "target_pose_embedding": target_pose_embedding,
         }

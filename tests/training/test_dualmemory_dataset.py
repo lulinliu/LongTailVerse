@@ -31,3 +31,6 @@ def test_dualmemory_dataset_samples_long_source_window_and_short_target_clip():
     assert item["target_source_indices"] == [1, 2]
     assert len(item["target_indices"]) == 2
     assert item["target_camera_id"] == 0
+    assert item["source_depth_gt"].shape == (4, 1, 96, 160)
+    assert item["target_depth_gt"].shape == (2, 1, 96, 160)
+    assert item["target_pose_embedding"].shape == (25,)

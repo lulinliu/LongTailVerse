@@ -117,16 +117,76 @@ It should be updated continuously during:
   - `70305`: 1-node, 2-GPU
   - `70306`: 2-node, 2-GPU
   - both were `PENDING (Priority)` at the last queue check
+- Replaced the synthetic-only trainer bottleneck with a real dataset-backed path:
+  - dataset now returns:
+    - `source_depth_gt`
+    - `target_depth_gt`
+    - `target_pose_embedding`
+  - collate stacks these supervision fields
+  - trainer CLI now accepts dataset-backed args:
+    - `--data-root`
+    - `--uuid-allowlist-json`
+    - `--max-items`
+    - `--memory-length`
+    - `--memory-stride`
+    - `--target-clip-length`
+    - `--target-stride`
+    - `--height`
+    - `--width`
+    - `--fixed-target`
+    - `--batch-size`
+    - `--num-workers`
+- Added and passed a real dataset-backed trainer test:
+  - `test_frontwide_dualmemory_main_runs_one_dataset_backed_step`
+  - this verifies the new `main()` path can run one real step and write `train_log.jsonl`
+- Found and fixed a real trainer bug during dataset-backed smoke:
+  - symptom:
+    `loss_diff == 0.0`
+  - root cause:
+    the placeholder target backbone was an identity map over `target_frames`
+  - fix:
+    replaced the identity placeholder with trainable bootstrap depth and target modules so both depth and target losses are non-trivial
+- Found and fixed a real shape bug during the new bootstrap integration:
+  - symptom:
+    invalid reshape when summarizing `geometry_memory`
+  - root cause:
+    `geometry_memory` and `appearance_memory` are 4D token tensors, not 2D batch feature tensors
+  - fix:
+    reduce over both time and token dimensions before the linear projections
+- Verified the focused suite again after the real trainer and launcher updates:
+  - `pytest tests/training/test_frontwide_view_builder.py tests/training/test_dualmemory_metadata.py tests/training/test_dualmemory_dataset.py tests/training/test_dualmemory_collate.py tests/training/test_pose_conditioning.py tests/training/test_geometry_memory.py tests/training/test_appearance_memory.py tests/training/test_depth_branch_dualmemory.py tests/training/test_dualmemory_model.py tests/training/test_forward_dualmemory.py tests/training/test_train_frontwide_dualmemory.py tests/training/test_frontwide_dualmemory_job_scripts.py -q`
+  - result: `20 passed`
+- Verified the local real dataset-backed CLI path works end-to-end:
+  - command:
+    `python -m training.train_frontwide_dualmemory --output-dir experiments_smoke/frontwide_dualmemory_datasetcheck --data-root /scratch/project/prj-02-phai-lab/lulin/longtail/data_10chunk/by_uuid --max-items 1 --memory-length 4 --target-clip-length 2 --height 96 --width 160 --fixed-target front_left --num-steps 2`
+  - result:
+    `{'log_path': 'experiments_smoke/frontwide_dualmemory_datasetcheck/train_log.jsonl', 'output_dir': 'experiments_smoke/frontwide_dualmemory_datasetcheck'}`
+- Verified the real local dataset-backed log now has non-zero generation loss:
+  - step 1:
+    `loss=385.1706`, `loss_diff=375.5907`, `loss_depth_src=9.2256`, `loss_geo_tgt=0.3543`
+  - step 2:
+    `loss=377.1463`, `loss_diff=367.5670`, `loss_depth_src=9.2251`, `loss_geo_tgt=0.3543`
+- Updated the cluster launcher scripts to use real dataset-backed args instead of `--synthetic-smoke`.
+- Cancelled the old synthetic pending smoke jobs:
+  - `70305`
+  - `70306`
+- Submitted new real dataset-backed smoke jobs:
+  - `70308`: 1-node, 2-GPU
+  - `70309`: 2-node, 2-GPU
+  - both were `PENDING (Priority)` at the last queue check
 
 ## Debug Log
 
 ### Open Issues
 
-- The current trainer path is still synthetic-smoke oriented; real dataset-backed training integration is the next major step.
+- The cluster smoke jobs `70308` and `70309` are still waiting for resources, so DDP/launch validation on real dataset-backed inputs is not complete yet.
+- The current trainer is dataset-backed and trainable, but it is still using bootstrap trainable modules rather than the intended full `DepthCrafter` + target diffusion backbone integration.
 
 ### Resolved Issues
 
-- None yet.
+- Resolved the synthetic-only trainer bottleneck by adding a real dataset-backed `main()` path.
+- Resolved zero-valued `loss_diff` in the real trainer path by removing the identity placeholder target backbone.
+- Resolved geometry/appearance memory summarization shape mismatch in the bootstrap target backbone.
 
 ## Shape Verification Log
 
@@ -141,15 +201,21 @@ It should be updated continuously during:
   `/scratch/project/prj-02-phai-lab/lulin/longtail/TrajectoryCrafter/experiments_smoke/frontwide_dualmemory_localcheck`
 - Current `train_log.jsonl` content:
   `{"step": 1, "loss": 0.2615888714790344, "loss_diff": 0.0, "loss_depth_src": 0.2615888714790344, "loss_geo_tgt": 0.0}`
+- Completed the local real dataset-backed smoke run successfully.
+- Output root:
+  `/scratch/project/prj-02-phai-lab/lulin/longtail/TrajectoryCrafter/experiments_smoke/frontwide_dualmemory_datasetcheck`
+- Current `train_log.jsonl` content:
+  - `{"step": 1, "loss": 385.1705627441406, "loss_diff": 375.5906982421875, "loss_depth_src": 9.225553512573242, "loss_geo_tgt": 0.35429686307907104}`
+  - `{"step": 2, "loss": 377.1463317871094, "loss_diff": 367.56695556640625, "loss_depth_src": 9.225065231323242, "loss_geo_tgt": 0.35429686307907104}`
 
 ### 2-Node 2-GPU
 
-- Submitted as job `70306`
+- Submitted as job `70309`
 - Last observed state: `PENDING (Priority)`
 
 ### 1-Node 2-GPU
 
-- Submitted as job `70305`
+- Submitted as job `70308`
 - Last observed state: `PENDING (Priority)`
 
 ### 8-GPU Formal
