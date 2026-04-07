@@ -97,12 +97,32 @@ It should be updated continuously during:
   - result: `3 passed`
   - `pytest tests/training/test_dualmemory_model.py tests/training/test_forward_dualmemory.py tests/training/test_train_frontwide_dualmemory.py -v`
   - result: `5 passed`
+- Added a CLI-capable synthetic smoke mode to the new trainer entrypoint.
+- Added cluster launchers:
+  - `submit_frontwide_dualmemory_smoke_1node_2gpu.sbatch`
+  - `submit_frontwide_dualmemory_smoke_2node_2gpu.sbatch`
+  - `submit_frontwide_dualmemory_train_8gpu.sbatch`
+- Verified launcher tests pass locally:
+  - `pytest tests/training/test_frontwide_dualmemory_job_scripts.py -v`
+  - result: `3 passed`
+- Verified the local synthetic smoke path runs end-to-end:
+  - command:
+    `python -m training.train_frontwide_dualmemory --output-dir experiments_smoke/frontwide_dualmemory_localcheck --num-steps 2 --synthetic-smoke`
+  - result:
+    `{'log_path': 'experiments_smoke/frontwide_dualmemory_localcheck/train_log.jsonl', 'output_dir': 'experiments_smoke/frontwide_dualmemory_localcheck'}`
+- Verified the current focused test suite passes:
+  - `pytest tests/training/test_frontwide_view_builder.py tests/training/test_dualmemory_metadata.py tests/training/test_dualmemory_dataset.py tests/training/test_dualmemory_collate.py tests/training/test_pose_conditioning.py tests/training/test_geometry_memory.py tests/training/test_appearance_memory.py tests/training/test_depth_branch_dualmemory.py tests/training/test_dualmemory_model.py tests/training/test_forward_dualmemory.py tests/training/test_train_frontwide_dualmemory.py tests/training/test_frontwide_dualmemory_job_scripts.py -v`
+  - result: `18 passed`
+- Submitted first synthetic cluster smoke jobs:
+  - `70305`: 1-node, 2-GPU
+  - `70306`: 2-node, 2-GPU
+  - both were `PENDING (Priority)` at the last queue check
 
 ## Debug Log
 
 ### Open Issues
 
-- None yet.
+- The current trainer path is still synthetic-smoke oriented; real dataset-backed training integration is the next major step.
 
 ### Resolved Issues
 
@@ -116,11 +136,21 @@ It should be updated continuously during:
 
 ### Local / Single-Node
 
-- Pending.
+- Completed the local synthetic smoke run successfully.
+- Output root:
+  `/scratch/project/prj-02-phai-lab/lulin/longtail/TrajectoryCrafter/experiments_smoke/frontwide_dualmemory_localcheck`
+- Current `train_log.jsonl` content:
+  `{"step": 1, "loss": 0.2615888714790344, "loss_diff": 0.0, "loss_depth_src": 0.2615888714790344, "loss_geo_tgt": 0.0}`
 
 ### 2-Node 2-GPU
 
-- Pending.
+- Submitted as job `70306`
+- Last observed state: `PENDING (Priority)`
+
+### 1-Node 2-GPU
+
+- Submitted as job `70305`
+- Last observed state: `PENDING (Priority)`
 
 ### 8-GPU Formal
 
