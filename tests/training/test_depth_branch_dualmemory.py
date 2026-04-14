@@ -66,14 +66,24 @@ class FakeFeatureExtractor:
 
 
 class FakeScheduler:
+    def __init__(self):
+        self.timesteps = []
+
+    def set_timesteps(self, num_inference_steps: int, device=None):
+        self.timesteps = [torch.tensor(float(index), device=device) for index in range(num_inference_steps)]
+
     def scale_model_input(self, latents: torch.Tensor, timestep: torch.Tensor) -> torch.Tensor:
         return latents
+
+    def step(self, noise_pred: torch.Tensor, timestep: torch.Tensor, latents: torch.Tensor):
+        return type("SchedulerStepOutput", (), {"prev_sample": latents - noise_pred * 0.1})()
 
 
 class FakeDepthCrafterUNet(nn.Module):
     def __init__(self):
         super().__init__()
         self.proj = nn.Conv2d(8, 4, kernel_size=1)
+        self.config = type("Config", (), {"in_channels": 8, "out_channels": 4})()
 
     @classmethod
     def from_pretrained(cls, *args, **kwargs):
@@ -98,8 +108,40 @@ class FakeDepthCrafterPipeline:
     def from_pretrained(cls, pre_train_path, unet=None, torch_dtype=None, variant=None):
         return cls(unet=unet)
 
+    def check_inputs(self, image, height, width):
+        if height % 8 != 0 or width % 8 != 0:
+            raise ValueError("invalid spatial size")
+
     def _get_add_time_ids(self, *args, dtype=None, batch_size=1, **kwargs):
         return torch.zeros(batch_size, 3, dtype=dtype or torch.float32)
+
+    def prepare_latents(
+        self,
+        batch_size,
+        num_frames,
+        num_channels_latents,
+        height,
+        width,
+        dtype,
+        device,
+        generator,
+        latents=None,
+    ):
+        return torch.zeros(
+            batch_size,
+            num_frames,
+            num_channels_latents // 2,
+            height // 8,
+            width // 8,
+            dtype=dtype,
+            device=device,
+        )
+
+    def decode_latents(self, latents: torch.Tensor, num_frames: int, decode_chunk_size: int = 14):
+        batch, frames, channels, height, width = latents.shape
+        video = latents.mean(dim=2, keepdim=True).repeat(1, 1, 3, 8, 8)
+        video = video.reshape(batch * frames, 3, height * 8, width * 8)
+        return video.reshape(batch, frames, 3, height * 8, width * 8).permute(0, 2, 1, 3, 4)
 
 
 def test_joint_trainable_depth_branch_returns_expected_shape():

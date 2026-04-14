@@ -103,13 +103,19 @@ class FrontwideDualMemoryDataset(Dataset):
             start_index + offset * self.config.memory_stride for offset in range(self.config.memory_length)
         ]
         target_start_offset = (self.config.memory_length - self.config.target_clip_length) // 2
-        target_source_indices = [
-            source_indices[target_start_offset + offset * self.config.target_stride]
+        target_memory_positions = [
+            target_start_offset + offset * self.config.target_stride
             for offset in range(self.config.target_clip_length)
         ]
+        target_source_indices = [source_indices[position] for position in target_memory_positions]
         target_indices = _aligned_target_indices(source_ts, target_ts, target_source_indices)
 
         source_frames = read_video_clip(metadata.source.video_path, source_indices, self.config.output_size)
+        source_frames_geometry = read_video_clip(
+            metadata.source.video_path,
+            source_indices,
+            self.config.geometry_output_size,
+        )
         target_frames = read_video_clip(
             metadata.targets[target_camera].video_path,
             target_indices,
@@ -121,7 +127,7 @@ class FrontwideDualMemoryDataset(Dataset):
             uuid_dir=metadata.uuid_dir,
             camera_name=metadata.source.camera_name,
             lidar_indices=source_lidar_indices,
-            output_size=self.config.output_size,
+            output_size=self.config.geometry_output_size,
             intrinsics_path=metadata.source.intrinsics_path,
             extrinsics_path=metadata.source.extrinsics_path,
         )
@@ -129,7 +135,7 @@ class FrontwideDualMemoryDataset(Dataset):
             uuid_dir=metadata.uuid_dir,
             camera_name=metadata.targets[target_camera].camera_name,
             lidar_indices=target_lidar_indices,
-            output_size=self.config.output_size,
+            output_size=self.config.geometry_output_size,
             intrinsics_path=metadata.targets[target_camera].intrinsics_path,
             extrinsics_path=metadata.targets[target_camera].extrinsics_path,
         )
@@ -157,8 +163,10 @@ class FrontwideDualMemoryDataset(Dataset):
             "target_camera_id": TARGET_IDS[target_camera],
             "source_indices": source_indices,
             "target_source_indices": target_source_indices,
+            "target_memory_positions": target_memory_positions,
             "target_indices": target_indices,
             "source_frames": source_frames,
+            "source_frames_geometry": source_frames_geometry,
             "target_frames": target_frames,
             "source_depth_gt": source_depth_gt,
             "target_depth_gt": target_depth_gt,

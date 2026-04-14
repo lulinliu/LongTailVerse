@@ -138,6 +138,8 @@ def build_frontwide_dualmemory_parser() -> argparse.ArgumentParser:
     parser.add_argument("--target-stride", type=int, default=2)
     parser.add_argument("--height", type=int, default=384)
     parser.add_argument("--width", type=int, default=672)
+    parser.add_argument("--geometry-height", type=int, default=128)
+    parser.add_argument("--geometry-width", type=int, default=192)
     parser.add_argument("--fixed-target", type=str, default=None)
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--batch-size", type=int, default=1)
@@ -177,6 +179,7 @@ def _build_dataset_config(args: argparse.Namespace) -> FrontwideDualMemoryDataCo
         target_clip_length=args.target_clip_length,
         target_stride=args.target_stride,
         output_size=(args.height, args.width),
+        geometry_output_size=(args.geometry_height, args.geometry_width),
         fixed_target=args.fixed_target,
         max_items=args.max_items,
         uuid_allowlist_json=args.uuid_allowlist_json,

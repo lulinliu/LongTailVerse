@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 from pathlib import Path
 import sys
 
@@ -8,11 +9,15 @@ if __package__ is None or __package__ == "":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
+import torch.nn.functional as F
 
 from models.infer import DepthCrafterDemo
+from training.cache_sharding import select_shard
 from training.depthcrafter_cache import depthcrafter_cache_file, save_depthcrafter_depth_sequence
 from training.geometry_rig import read_video_clip, source_frame_count
 from training.rig_parquet import build_stage1_metadata, discover_uuid_dirs, filter_uuid_dirs, load_uuid_allowlist
+
+_DEPTHCRAFTER_SPATIAL_MULTIPLE = 64
 
 
 def build_depthcrafter_cache_parser() -> argparse.ArgumentParser:
@@ -33,12 +38,38 @@ def build_depthcrafter_cache_parser() -> argparse.ArgumentParser:
     parser.add_argument("--far", type=float, default=10000.0)
     parser.add_argument("--window-size", type=int, default=110)
     parser.add_argument("--overlap", type=int, default=25)
+    parser.add_argument("--num-shards", type=int, default=1)
+    parser.add_argument("--shard-index", type=int, default=0)
     parser.add_argument("--overwrite", action="store_true")
     return parser
 
 
 def _cpu_offload_arg(value: str) -> str | None:
     return None if value == "none" else value
+
+
+def depthcrafter_inference_size(output_size: tuple[int, int]) -> tuple[int, int]:
+    return tuple(
+        int(math.ceil(size / _DEPTHCRAFTER_SPATIAL_MULTIPLE) * _DEPTHCRAFTER_SPATIAL_MULTIPLE)
+        for size in output_size
+    )
+
+
+def _pad_source_frames_for_depthcrafter(
+    source_frames: torch.Tensor,
+    inference_size: tuple[int, int],
+) -> torch.Tensor:
+    infer_h, infer_w = inference_size
+    height, width = source_frames.shape[-2:]
+    pad_h = infer_h - height
+    pad_w = infer_w - width
+    if pad_h < 0 or pad_w < 0:
+        raise ValueError(
+            f"inference_size {inference_size} must be greater than or equal to source frame size {(height, width)}"
+        )
+    if pad_h == 0 and pad_w == 0:
+        return source_frames
+    return F.pad(source_frames, (0, pad_w, 0, pad_h), mode="replicate")
 
 
 def build_cache_for_uuid(
@@ -57,6 +88,7 @@ def build_cache_for_uuid(
     metadata = build_stage1_metadata(uuid_dir)
     frame_count = source_frame_count(metadata)
     source_indices = list(range(frame_count))
+    inference_size = depthcrafter_inference_size(output_size)
     cache_path = depthcrafter_cache_file(
         cache_root=cache_root,
         uuid=metadata.uuid,
@@ -70,6 +102,7 @@ def build_cache_for_uuid(
         source_indices,
         output_size,
     )
+    source_frames = _pad_source_frames_for_depthcrafter(source_frames, inference_size)
     source_frames_np = source_frames.permute(0, 2, 3, 1).cpu().numpy()
     source_depth = depth_estimater.infer(
         source_frames_np,
@@ -80,12 +113,13 @@ def build_cache_for_uuid(
         window_size=window_size,
         overlap=overlap,
     ).float()
-    expected_shape = (frame_count, 1, output_size[0], output_size[1])
+    expected_shape = (frame_count, 1, inference_size[0], inference_size[1])
     if tuple(source_depth.shape) != expected_shape:
         raise ValueError(
             f"DepthCrafter output shape mismatch for {metadata.uuid}: "
             f"expected {expected_shape}, got {tuple(source_depth.shape)}"
         )
+    source_depth = source_depth[:, :, : output_size[0], : output_size[1]].contiguous()
 
     return save_depthcrafter_depth_sequence(
         cache_root=cache_root,
@@ -102,6 +136,7 @@ def main() -> None:
 
     uuid_dirs = discover_uuid_dirs(args.data_root)
     uuid_dirs = filter_uuid_dirs(uuid_dirs, load_uuid_allowlist(args.uuid_allowlist_json))
+    uuid_dirs = select_shard(uuid_dirs, num_shards=args.num_shards, shard_index=args.shard_index)
     if args.max_items is not None:
         uuid_dirs = uuid_dirs[: args.max_items]
 

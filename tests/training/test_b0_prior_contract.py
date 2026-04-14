@@ -146,7 +146,7 @@ def test_stage1_dataset_loads_cached_depthcrafter_depth(tmp_path):
 
     assert item["prior_source"] == "depthcrafter"
     assert item["source_indices"] == [1, 2]
-    assert torch.equal(item["source_depth"], cached_depth[1:3])
+    assert torch.equal(item["source_depth"], cached_depth.half().float()[1:3])
     assert item["warp_render"].shape == (2, 3, 96, 160)
     assert item["warp_mask"].shape == (2, 1, 96, 160)
 

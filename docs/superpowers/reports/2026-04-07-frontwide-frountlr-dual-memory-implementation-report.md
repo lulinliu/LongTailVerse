@@ -231,14 +231,23 @@ It should be updated continuously during:
 
 ### Open Issues
 
-- The current trainer is dataset-backed and DDP-clean on 2 nodes, but it is still using bootstrap trainable modules rather than the intended full `DepthCrafter` + target diffusion backbone integration.
 - A non-fatal DDP grad-stride warning still appears in the 2-node smoke logs for the bootstrap target projection weights. The warning no longer crashes the job, but it should disappear once the toy bootstrap path is replaced by the real backbone.
+- The real trainable `DepthCrafter` integration is not cluster-verified yet. `70478` exposed a genuine shape-contract bug in our first attempt, and the fix is now being validated with a new smoke run `70507`.
 
 ### Resolved Issues
 
 - Resolved the synthetic-only trainer bottleneck by adding a real dataset-backed `main()` path.
 - Resolved zero-valued `loss_diff` in the real trainer path by removing the identity placeholder target backbone.
 - Resolved geometry/appearance memory summarization shape mismatch in the bootstrap target backbone.
+- Resolved the geometry-vs-generation resolution contract mismatch in the frontwide dual-memory path:
+  - generation/video tensors continue to use `output_size`
+  - geometry/depth tensors now use a dedicated `geometry_output_size`
+  - dataset and collate now carry `source_frames_geometry` and `target_memory_positions`
+  - forward now computes source depth on geometry-resolution frames and aligns target-side mask supervision with the selected target clip positions
+- Replaced the fake `1x1 conv` depth head shortcut with a pipeline-aligned trainable `DepthCrafter` forward:
+  - denoising latents are prepared through the real scheduler/pipeline contract
+  - the predictor now decodes latents back to video frames
+  - depth is derived from decoded video and normalized using the same postprocessing family as the original `DepthCrafterDemo`
 - Resolved the 2-node DDP teardown failure:
   - `70309` ran training steps and then failed with `SIGABRT` during distributed exit
   - `70414` ran training steps and then failed with `SIGSEGV` during distributed exit
@@ -289,6 +298,16 @@ It should be updated continuously during:
   - completed successfully on the earlier real dataset-backed path
 - `70413`
   - completed successfully after the DDP refactor
+- `70478`
+  - failed while validating the first real `DepthCrafter` integration
+  - root cause:
+    - `DepthCrafter` was still being fed generation-resolution tensors instead of a separate geometry-resolution path
+    - our first predictor implementation also used an incomplete UNet-output shortcut instead of a full denoise+decode pipeline
+  - representative error:
+    - `RuntimeError: Sizes of tensors must match except in dimension 1. Expected size 4 but got size 3`
+- `70507`
+  - submitted after the geometry-resolution split and pipeline-aligned predictor fix
+  - current goal: verify the real `DepthCrafter` path end-to-end on 1 node / 2 GPUs
 
 ### 8-GPU Formal
 

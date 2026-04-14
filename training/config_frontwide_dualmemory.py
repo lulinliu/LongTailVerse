@@ -12,6 +12,7 @@ class FrontwideDualMemoryDataConfig:
     target_clip_length: int = 16
     target_stride: int = 2
     output_size: tuple[int, int] = (384, 672)
+    geometry_output_size: tuple[int, int] = (128, 192)
     allowed_targets: tuple[str, ...] = ("front_left", "front_right")
     fixed_target: str | None = None
     max_items: int | None = None

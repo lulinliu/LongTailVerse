@@ -9,7 +9,16 @@ from DepthCrafter.depthcrafter.unet import DiffusersUNetSpatioTemporalConditionM
 
 
 class TrainableDepthCrafterPredictor(nn.Module):
-    def __init__(self, pipe: nn.Module, *, noise_aug_strength: float = 0.02):
+    def __init__(
+        self,
+        pipe: nn.Module,
+        *,
+        noise_aug_strength: float = 0.02,
+        num_inference_steps: int = 1,
+        decode_chunk_size: int = 8,
+        near: float = 1e-5,
+        far: float = 1e4,
+    ):
         super().__init__()
         self.pipe = pipe
         self.unet = pipe.unet
@@ -18,9 +27,10 @@ class TrainableDepthCrafterPredictor(nn.Module):
         self.feature_extractor = pipe.feature_extractor
         self.scheduler = pipe.scheduler
         self.noise_aug_strength = noise_aug_strength
-
-        latent_channels = getattr(getattr(self.unet, "config", None), "out_channels", 4)
-        self.depth_head = nn.Conv2d(latent_channels, 1, kernel_size=1)
+        self.num_inference_steps = num_inference_steps
+        self.decode_chunk_size = decode_chunk_size
+        self.near = near
+        self.far = far
 
     def _encode_video_embeddings(self, source_frames: torch.Tensor) -> torch.Tensor:
         batch_size, num_frames, channels, height, width = source_frames.shape
@@ -60,41 +70,90 @@ class TrainableDepthCrafterPredictor(nn.Module):
             return add_time_ids.to(device)
         return torch.zeros(batch_size, 3, dtype=dtype, device=device)
 
+    def _normalize_decoded_depth(self, decoded_frames: torch.Tensor) -> torch.Tensor:
+        depth = decoded_frames.mean(dim=1)
+        depth_min = depth.amin(dim=(1, 2, 3), keepdim=True)
+        depth_max = depth.amax(dim=(1, 2, 3), keepdim=True)
+        depth = (depth - depth_min) / (depth_max - depth_min + 1e-6)
+        depth = torch.clamp(depth * 3900.0, min=1e-5)
+        depth = 10000.0 / depth
+        return depth.clamp(min=self.near, max=self.far).unsqueeze(2)
+
     def forward(self, source_frames: torch.Tensor) -> torch.Tensor:
         batch_size, num_frames, _, height, width = source_frames.shape
         device = source_frames.device
 
-        video_embeddings = self._encode_video_embeddings(source_frames)
-        video_latents = self._encode_vae_video(source_frames)
-        latents = torch.zeros_like(video_latents)
+        if hasattr(self.pipe, "check_inputs"):
+            self.pipe.check_inputs(source_frames[0], height, width)
 
-        timestep: torch.Tensor | int = 0
-        if hasattr(self.scheduler, "set_timesteps"):
-            self.scheduler.set_timesteps(1, device=device)
-            scheduler_timesteps = getattr(self.scheduler, "timesteps", None)
-            if scheduler_timesteps is not None and len(scheduler_timesteps) > 0:
-                timestep = scheduler_timesteps[0]
+        video = source_frames.float()
+        video_model_space = video * 2.0 - 1.0
+        video_embeddings = self._encode_video_embeddings(video_model_space)
 
-        if hasattr(self.scheduler, "scale_model_input"):
-            latent_model_input = self.scheduler.scale_model_input(latents, timestep)
-        else:
-            latent_model_input = latents
-        latent_model_input = torch.cat([latent_model_input, video_latents], dim=2)
+        noise = torch.randn_like(video_model_space)
+        video_noisy = video_model_space + self.noise_aug_strength * noise
+
+        vae_force_upcast = bool(getattr(getattr(self.vae, "config", None), "force_upcast", False))
+        needs_upcasting = self.vae.dtype == torch.float16 and vae_force_upcast
+        if needs_upcasting:
+            self.vae.to(dtype=torch.float32)
+
+        video_latents = self._encode_vae_video(video_noisy.to(device=device, dtype=self.vae.dtype))
+        video_latents = video_latents.to(dtype=video_embeddings.dtype)
+
+        if needs_upcasting:
+            self.vae.to(dtype=torch.float16)
 
         added_time_ids = self._build_added_time_ids(batch_size, dtype=video_embeddings.dtype, device=device)
-        noise_pred = self.unet(
-            latent_model_input,
-            timestep,
-            encoder_hidden_states=video_embeddings,
-            added_time_ids=added_time_ids,
-            return_dict=False,
-        )[0]
 
-        flat_noise = noise_pred.reshape(batch_size * num_frames, noise_pred.shape[2], noise_pred.shape[3], noise_pred.shape[4])
-        depth = self.depth_head(flat_noise)
-        depth = F.interpolate(depth, size=(height, width), mode="bilinear", align_corners=False)
-        depth = depth.reshape(batch_size, num_frames, 1, height, width)
-        return F.softplus(depth) + 1e-5
+        if hasattr(self.scheduler, "set_timesteps"):
+            self.scheduler.set_timesteps(self.num_inference_steps, device=device)
+            timesteps = list(getattr(self.scheduler, "timesteps", []))
+        else:
+            timesteps = [torch.tensor(0, device=device)]
+        if not timesteps:
+            timesteps = [torch.tensor(0, device=device)]
+
+        if hasattr(self.pipe, "prepare_latents"):
+            latents = self.pipe.prepare_latents(
+                batch_size,
+                num_frames,
+                self.unet.config.in_channels,
+                height,
+                width,
+                video_embeddings.dtype,
+                device,
+                None,
+                None,
+            )
+        else:
+            latents = torch.zeros_like(video_latents)
+
+        for timestep in timesteps:
+            if hasattr(self.scheduler, "scale_model_input"):
+                latent_model_input = self.scheduler.scale_model_input(latents, timestep)
+            else:
+                latent_model_input = latents
+            latent_model_input = torch.cat([latent_model_input, video_latents], dim=2)
+            noise_pred = self.unet(
+                latent_model_input,
+                timestep,
+                encoder_hidden_states=video_embeddings,
+                added_time_ids=added_time_ids,
+                return_dict=False,
+            )[0]
+            if hasattr(self.scheduler, "step"):
+                latents = self.scheduler.step(noise_pred, timestep, latents).prev_sample
+            else:
+                latents = noise_pred
+
+        decoded_frames = self.pipe.decode_latents(latents, num_frames, self.decode_chunk_size)
+        depth = self._normalize_decoded_depth(decoded_frames)
+        if depth.shape[-2:] != (height, width):
+            flat_depth = depth.reshape(batch_size * num_frames, 1, depth.shape[-2], depth.shape[-1])
+            flat_depth = F.interpolate(flat_depth, size=(height, width), mode="bilinear", align_corners=False)
+            depth = flat_depth.reshape(batch_size, num_frames, 1, height, width)
+        return depth.to(dtype=source_frames.dtype)
 
 
 def build_trainable_depthcrafter_predictor(

@@ -6,13 +6,32 @@ from pathlib import Path
 import torch
 
 
-def depthcrafter_cache_file(
+def _central_depthcrafter_cache_file(
     cache_root: Path,
     uuid: str,
     output_size: tuple[int, int],
 ) -> Path:
     height, width = output_size
     return cache_root / f"fullseq_h_{height}_w_{width}" / uuid / "front_depth.pt"
+
+
+def _uuid_scoped_depthcrafter_cache_file(
+    cache_root: Path,
+    uuid: str,
+    output_size: tuple[int, int],
+) -> Path:
+    height, width = output_size
+    return cache_root / uuid / "depthcrafter_cache" / f"fullseq_h_{height}_w_{width}" / "front_depth.pt"
+
+
+def depthcrafter_cache_file(
+    cache_root: Path,
+    uuid: str,
+    output_size: tuple[int, int],
+) -> Path:
+    if (cache_root / uuid).is_dir():
+        return _uuid_scoped_depthcrafter_cache_file(cache_root=cache_root, uuid=uuid, output_size=output_size)
+    return _central_depthcrafter_cache_file(cache_root=cache_root, uuid=uuid, output_size=output_size)
 
 
 def save_depthcrafter_depth_sequence(
@@ -39,7 +58,7 @@ def save_depthcrafter_depth_sequence(
             "uuid": uuid,
             "output_size": tuple(output_size),
             "source_indices": list(source_indices),
-            "depth_sequence": depth_sequence.detach().cpu().float(),
+            "depth_sequence": depth_sequence.detach().cpu().half(),
         },
         cache_path,
     )
@@ -54,13 +73,14 @@ def _load_depthcrafter_payload(
     if cache_root is None:
         raise ValueError("depthcrafter_cache_root is required when prior_mode uses depthcrafter")
 
-    cache_path = depthcrafter_cache_file(
-        cache_root=cache_root,
-        uuid=uuid,
-        output_size=output_size,
-    )
-    if not cache_path.exists():
-        raise FileNotFoundError(f"missing DepthCrafter cache for {uuid}: {cache_path}")
+    cache_candidates = [
+        depthcrafter_cache_file(cache_root=cache_root, uuid=uuid, output_size=output_size),
+        _uuid_scoped_depthcrafter_cache_file(cache_root=cache_root, uuid=uuid, output_size=output_size),
+        _central_depthcrafter_cache_file(cache_root=cache_root, uuid=uuid, output_size=output_size),
+    ]
+    cache_path = next((candidate for candidate in cache_candidates if candidate.exists()), None)
+    if cache_path is None:
+        raise FileNotFoundError(f"missing DepthCrafter cache for {uuid}: tried {cache_candidates}")
     return torch.load(cache_path, map_location="cpu", weights_only=True)
 
 

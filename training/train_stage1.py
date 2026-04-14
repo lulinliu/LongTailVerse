@@ -20,6 +20,7 @@ from training.dataset_rig_stage1 import Stage1RigDataset
 from training.distributed import get_distributed_state_from_env
 from training.forward_stage1 import compute_stage1_loss, load_stage1_components
 from training.freeze import apply_stage1_freeze, get_trainable_parameters
+from training.distributed import DistributedState
 from training.validate_stage1 import save_stage1_preview
 
 
@@ -97,22 +98,8 @@ def load_stage1_checkpoint(transformer, optimizer, checkpoint_path: Path, map_lo
     return int(checkpoint["step"])
 
 
-def main():
-    parser = build_train_stage1_parser()
-    args = parser.parse_args()
-    validate_train_stage1_args(args)
-
-    dist_state = get_distributed_state_from_env()
-    if dist_state.enabled:
-        dist.init_process_group(backend="nccl")
-        torch.cuda.set_device(dist_state.local_rank)
-        args.device = f"cuda:{dist_state.local_rank}"
-
-    run_dir = args.output_dir
-    if not dist_state.enabled or dist_state.is_main_process:
-        run_dir.mkdir(parents=True, exist_ok=True)
-
-    config = Stage1RigDataConfig(
+def _build_dataset_config(args: argparse.Namespace) -> Stage1RigDataConfig:
+    return Stage1RigDataConfig(
         data_root=args.data_root,
         clip_length=args.clip_length,
         output_size=(args.height, args.width),
@@ -129,16 +116,47 @@ def main():
         depthcrafter_cache_root=args.depthcrafter_cache_root,
         depthcrafter_prior_prob=args.depthcrafter_prior_prob,
     )
-    dataset = Stage1RigDataset(config=config)
-    sampler = DistributedSampler(dataset, shuffle=False) if dist_state.enabled else None
-    dataloader = DataLoader(
+
+
+def _build_dataset_dataloader(args: argparse.Namespace, dist_state: DistributedState) -> DataLoader:
+    dataset = Stage1RigDataset(config=_build_dataset_config(args))
+    sampler = (
+        DistributedSampler(
+            dataset,
+            num_replicas=dist_state.world_size,
+            rank=dist_state.rank,
+            shuffle=True,
+        )
+        if dist_state.enabled
+        else None
+    )
+    return DataLoader(
         dataset,
         batch_size=args.batch_size,
-        shuffle=False if sampler is not None else False,
+        shuffle=(sampler is None),
         num_workers=args.num_workers,
         collate_fn=stage1_rig_collate,
         sampler=sampler,
     )
+
+
+def main():
+    parser = build_train_stage1_parser()
+    args = parser.parse_args()
+    validate_train_stage1_args(args)
+
+    dist_state = get_distributed_state_from_env()
+    if dist_state.enabled:
+        dist.init_process_group(backend="nccl")
+        torch.cuda.set_device(dist_state.local_rank)
+        args.device = f"cuda:{dist_state.local_rank}"
+
+    run_dir = args.output_dir
+    if not dist_state.enabled or dist_state.is_main_process:
+        run_dir.mkdir(parents=True, exist_ok=True)
+
+    dataloader = _build_dataset_dataloader(args, dist_state)
+    sampler = dataloader.sampler if isinstance(dataloader.sampler, DistributedSampler) else None
 
     components = load_stage1_components(
         model_name=args.model_name,

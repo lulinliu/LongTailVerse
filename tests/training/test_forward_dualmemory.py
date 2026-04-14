@@ -19,9 +19,11 @@ class DummyTargetModel(nn.Module):
 def test_compute_dualmemory_losses_returns_expected_keys():
     batch = {
         "source_frames": torch.rand(2, 4, 3, 16, 20),
+        "source_frames_geometry": torch.rand(2, 4, 3, 32, 48),
         "target_frames": torch.rand(2, 2, 3, 16, 20),
-        "source_depth_gt": torch.rand(2, 4, 1, 16, 20) + 0.1,
-        "target_depth_gt": torch.rand(2, 2, 1, 16, 20) + 0.1,
+        "source_depth_gt": torch.rand(2, 4, 1, 32, 48) + 0.1,
+        "target_depth_gt": torch.rand(2, 2, 1, 32, 48) + 0.1,
+        "target_memory_positions": torch.tensor([[1, 2], [1, 2]], dtype=torch.long),
         "target_pose_embedding": torch.rand(2, 25),
     }
     losses = compute_dualmemory_losses(
